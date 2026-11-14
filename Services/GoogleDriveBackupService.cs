@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Drive.v3;
 using DriveData = Google.Apis.Drive.v3.Data;
@@ -31,17 +33,22 @@ namespace GestionCoutureApp.Services
             ?? "Retouche Choco Backups";
         private const string MimeZip = "application/zip";
         private const string MimeDossier = "application/vnd.google-apps.folder";
+        private const string CleEmpreinteSauvegarde = "contentSha256";
 
         private readonly ILogger<GoogleDriveBackupService> _logger;
+        private readonly IParametresService _parametresService;
 
         // Dernier statut — lu par ParametresView pour la pastille
         public string StatutDerniereSync { get; private set; } = "Jamais synchronisé";
         public DateTime? DateDerniereSync { get; private set; }
         public bool DerniereSyncReussie { get; private set; } = false;
 
-        public GoogleDriveBackupService(ILogger<GoogleDriveBackupService> logger)
+        public GoogleDriveBackupService(
+            ILogger<GoogleDriveBackupService> logger,
+            IParametresService parametresService)
         {
             _logger = logger;
+            _parametresService = parametresService;
         }
 
         // ==================================================================
@@ -57,7 +64,8 @@ namespace GestionCoutureApp.Services
 
                 // Valider l'accès à Drive avant de créer une archive volumineuse.
                 progression?.Report("Préparation de l'archive…");
-                cheminZip = await CreerArchiveAsync();
+                bool compresserPhotos = await _parametresService.ObtenirCompresserPhotos();
+                cheminZip = await CreerArchiveAsync(compresserPhotos);
                 string nomZip = Path.GetFileName(cheminZip);
 
                 progression?.Report("Recherche du dossier Drive…");
@@ -65,10 +73,24 @@ namespace GestionCoutureApp.Services
                 // 3. Trouver ou créer le dossier Drive
                 string idDossier = await ObtenirOuCreerDossierAsync(driveService);
 
+                // Comparer le contenu réel des fichiers, sans tenir compte des
+                // horodatages ZIP qui changent à chaque génération.
+                progression?.Report("Vérification des modifications…");
+                string empreinte = await CalculerEmpreinteArchiveAsync(cheminZip);
+                if (await SauvegardeIdentiqueExisteAsync(driveService, idDossier, empreinte))
+                {
+                    StatutDerniereSync  = "✅ Déjà à jour — aucune modification";
+                    DateDerniereSync    = DateTime.Now;
+                    DerniereSyncReussie = true;
+                    _logger.LogInformation("Sauvegarde ignorée : le contenu existe déjà sur Drive.");
+                    progression?.Report("✅ Déjà à jour : aucune nouvelle sauvegarde envoyée.");
+                    return true;
+                }
+
                 progression?.Report($"Upload de {nomZip}…");
 
                 // 4. Upload
-                await UploaderFichierAsync(driveService, idDossier, cheminZip, nomZip);
+                await UploaderFichierAsync(driveService, idDossier, cheminZip, nomZip, empreinte);
 
                 progression?.Report("Nettoyage des anciens backups Drive…");
 
@@ -103,7 +125,7 @@ namespace GestionCoutureApp.Services
         // ==================================================================
         // Création de l'archive .zip (DB + photos)
         // ==================================================================
-        private static async Task<string> CreerArchiveAsync()
+        private async Task<string> CreerArchiveAsync(bool compresserPhotos)
         {
             string horodatage = DateTime.Now.ToString("yyyy-MM-dd_HHmm");
             string nomZip     = $"Backup_RetoucheChoco_{horodatage}.zip";
@@ -111,6 +133,7 @@ namespace GestionCoutureApp.Services
 
             if (File.Exists(cheminZip)) File.Delete(cheminZip);
 
+            string? dossierPhotosTemp = null;
             try
             {
                 await Task.Run(() =>
@@ -144,14 +167,50 @@ namespace GestionCoutureApp.Services
                 string dossierPhotos = AppPaths.DossierPhotos;
                 if (Directory.Exists(dossierPhotos))
                 {
-                    foreach (string photo in Directory.GetFiles(dossierPhotos, "*.*",
-                        SearchOption.AllDirectories))
+                    string[] photos = Directory.GetFiles(dossierPhotos, "*.*", SearchOption.AllDirectories);
+                    if (compresserPhotos && photos.Length > 0)
                     {
+                        dossierPhotosTemp = Path.Combine(Path.GetTempPath(),
+                            "GestionCoutureApp_BackupPhotos_" + Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(dossierPhotosTemp);
+                    }
+
+                    for (int i = 0; i < photos.Length; i++)
+                    {
+                        string photo = photos[i];
                         string relatif = Path.GetRelativePath(
                             Path.GetDirectoryName(dossierPhotos)!, photo);
-                        archive.CreateEntryFromFile(photo,
-                            "photos/" + Path.GetFileName(photo),
-                            CompressionLevel.Fastest); // photos déjà compressées
+                        string nomEntree = "photos/" + Path.GetFileName(photo);
+
+                        if (!compresserPhotos || dossierPhotosTemp == null)
+                        {
+                            archive.CreateEntryFromFile(photo, nomEntree, CompressionLevel.Fastest);
+                            continue;
+                        }
+
+                        // La copie temporaire est compressée ; l'original local reste intact.
+                        string photoOptimisee = Path.Combine(
+                            dossierPhotosTemp, $"{i:D8}{Path.GetExtension(photo)}");
+                        try
+                        {
+                            PhotoCompressor.CompresserPourSauvegarde(photo, photoOptimisee);
+                            var sourceInfo = new FileInfo(photo);
+                            var copieInfo = new FileInfo(photoOptimisee);
+                            string cheminAArchiver = copieInfo.Length > 0 && copieInfo.Length < sourceInfo.Length
+                                ? photoOptimisee
+                                : photo;
+                            archive.CreateEntryFromFile(cheminAArchiver, nomEntree, CompressionLevel.Fastest);
+                        }
+                        catch (Exception ex)
+                        {
+                            // Un fichier non image/non pris en charge ne bloque pas la sauvegarde.
+                            _logger.LogDebug(ex, "Photo non recompressée pour la sauvegarde : {Photo}", relatif);
+                            archive.CreateEntryFromFile(photo, nomEntree, CompressionLevel.Fastest);
+                        }
+                        finally
+                        {
+                            try { if (File.Exists(photoOptimisee)) File.Delete(photoOptimisee); } catch { }
+                        }
                     }
                 }
                 });
@@ -162,6 +221,13 @@ namespace GestionCoutureApp.Services
             {
                 try { File.Delete(cheminZip); } catch { }
                 throw;
+            }
+            finally
+            {
+                if (dossierPhotosTemp != null)
+                {
+                    try { Directory.Delete(dossierPhotosTemp, recursive: true); } catch { }
+                }
             }
         }
 
@@ -243,12 +309,16 @@ namespace GestionCoutureApp.Services
         // Upload
         // ==================================================================
         private static async Task UploaderFichierAsync(
-            DriveService service, string idDossier, string cheminZip, string nomZip)
+            DriveService service, string idDossier, string cheminZip, string nomZip, string empreinte)
         {
             var meta = new DriveData.File
             {
                 Name    = nomZip,
-                Parents = new List<string> { idDossier }
+                Parents = new List<string> { idDossier },
+                AppProperties = new Dictionary<string, string>
+                {
+                    [CleEmpreinteSauvegarde] = empreinte
+                }
             };
 
             using var stream = new FileStream(cheminZip, FileMode.Open, FileAccess.Read);
@@ -258,6 +328,59 @@ namespace GestionCoutureApp.Services
 
             if (result.Status == Google.Apis.Upload.UploadStatus.Failed)
                 throw new Exception("Upload échoué : " + result.Exception?.Message);
+        }
+
+        /// <summary>
+        /// Empreinte des noms et contenus non compressés des entrées ZIP.
+        /// Les horodatages de l'archive sont exclus afin qu'une archive identique
+        /// reçoive la même empreinte à chaque synchronisation.
+        /// </summary>
+        private static Task<string> CalculerEmpreinteArchiveAsync(string cheminZip) => Task.Run(() =>
+        {
+            using var empreinte = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            empreinte.AppendData(Encoding.UTF8.GetBytes("GestionCoutureBackup-v1\0"));
+            using var archive = ZipFile.OpenRead(cheminZip);
+
+            foreach (var entree in archive.Entries.OrderBy(e => e.FullName, StringComparer.Ordinal))
+            {
+                byte[] nom = Encoding.UTF8.GetBytes(entree.FullName);
+                empreinte.AppendData(nom);
+                empreinte.AppendData(new byte[] { 0 });
+                empreinte.AppendData(BitConverter.GetBytes(entree.Length));
+
+                using var contenu = entree.Open();
+                byte[] buffer = new byte[64 * 1024];
+                int lus;
+                while ((lus = contenu.Read(buffer, 0, buffer.Length)) > 0)
+                    empreinte.AppendData(buffer, 0, lus);
+            }
+
+            return Convert.ToHexString(empreinte.GetHashAndReset());
+        });
+
+        private static async Task<bool> SauvegardeIdentiqueExisteAsync(
+            DriveService service, string idDossier, string empreinte)
+        {
+            var requete = service.Files.List();
+            requete.Q = $"'{idDossier}' in parents and name contains 'Backup_RetoucheChoco' and trashed=false";
+            requete.Fields = "nextPageToken,files(id,name,appProperties)";
+            requete.PageSize = 100;
+            requete.Spaces = "drive";
+
+            do
+            {
+                var resultat = await requete.ExecuteAsync();
+                if (resultat.Files?.Any(f =>
+                        f.AppProperties != null &&
+                        f.AppProperties.TryGetValue(CleEmpreinteSauvegarde, out string? empreinteExistante) &&
+                        string.Equals(empreinteExistante, empreinte, StringComparison.Ordinal)) == true)
+                    return true;
+
+                requete.PageToken = resultat.NextPageToken;
+            }
+            while (!string.IsNullOrEmpty(requete.PageToken));
+
+            return false;
         }
 
         // ==================================================================

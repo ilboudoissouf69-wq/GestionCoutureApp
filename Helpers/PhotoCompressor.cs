@@ -17,6 +17,7 @@ namespace GestionCoutureApp.Helpers
         private const int LargeurMax  = 1024;
         private const int HauteurMax  = 768;
         private const long QualiteJpeg = 70L;   // 0–100
+        private const long QualiteJpegSauvegarde = 55L;
 
         /// <summary>
         /// Compresse <paramref name="cheminSource"/> et écrit le résultat
@@ -24,6 +25,15 @@ namespace GestionCoutureApp.Helpers
         /// Retourne le chemin destination.
         /// </summary>
         public static string Compresser(string cheminSource, string cheminDestination)
+            => Compresser(cheminSource, cheminDestination, QualiteJpeg);
+
+        /// <summary>
+        /// Produit une copie optimisée pour une archive sans modifier la photo source.
+        /// </summary>
+        public static string CompresserPourSauvegarde(string cheminSource, string cheminDestination)
+            => Compresser(cheminSource, cheminDestination, QualiteJpegSauvegarde);
+
+        private static string Compresser(string cheminSource, string cheminDestination, long qualiteJpeg)
         {
             using var original = new Bitmap(cheminSource);
 
@@ -41,7 +51,7 @@ namespace GestionCoutureApp.Helpers
 
             // Encoder JPEG avec la qualité cible
             var encoderParams = new EncoderParameters(1);
-            encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, QualiteJpeg);
+            encoderParams.Param[0] = new EncoderParameter(Encoder.Quality, qualiteJpeg);
             var codec = ImageCodecInfo.GetImageEncoders()
                 .First(c => c.FormatID == ImageFormat.Jpeg.Guid);
 

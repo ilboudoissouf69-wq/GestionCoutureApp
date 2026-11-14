@@ -229,22 +229,35 @@ namespace GestionCoutureApp.Services
         /// </summary>
         public static void ValiderForceMotDePasse(string motDePasse)
         {
-            if (string.IsNullOrEmpty(motDePasse) ||
-                motDePasse.Length < LongueurMinimaleMotDePasse)
-                throw new InvalidOperationException(
-                    $"Le mot de passe doit contenir au moins {LongueurMinimaleMotDePasse} caractères.");
+            string? erreur = ObtenirErreurForceMotDePasse(motDePasse);
+            if (erreur != null)
+                throw new InvalidOperationException(erreur);
+        }
 
-            if (motDePasse.Trim().Length < LongueurMinimaleMotDePasse)
-                throw new InvalidOperationException(
-                    "Le mot de passe ne peut pas être composé uniquement d'espaces.");
+        /// <summary>Retourne un message actionnable si le mot de passe ne respecte pas les règles.</summary>
+        public static string? ObtenirErreurForceMotDePasse(string? motDePasse)
+        {
+            if (string.IsNullOrEmpty(motDePasse))
+                return $"Saisissez un mot de passe d'au moins {LongueurMinimaleMotDePasse} caractères.";
+
+            int longueurUtile = motDePasse.Trim().Length;
+            if (longueurUtile < LongueurMinimaleMotDePasse)
+                return $"Le mot de passe contient {longueurUtile}/{LongueurMinimaleMotDePasse} caractères utiles. Ajoutez-en {LongueurMinimaleMotDePasse - longueurUtile} pour atteindre le minimum.";
+
+            if (!motDePasse.Any(char.IsLetter))
+                return "Ajoutez au moins une lettre au mot de passe.";
+
+            if (!motDePasse.Any(char.IsDigit))
+                return "Ajoutez au moins un chiffre au mot de passe.";
 
             string mdpLower = motDePasse.ToLowerInvariant();
             foreach (var interdit in MotsDePasseInterdits)
             {
                 if (mdpLower.Contains(interdit))
-                    throw new InvalidOperationException(
-                        "Ce mot de passe est trop prévisible. Choisissez un mot de passe unique.");
+                    return "Ce mot de passe est trop prévisible. Choisissez un mot de passe unique.";
             }
+
+            return null;
         }
 
         // Validation d'un employé (utilisée par EmployesView)

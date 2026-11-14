@@ -132,7 +132,14 @@
                                                    Style="{StaticResource FieldLabel}"/>
                                         <PasswordBox x:Name="TxtMotDePasse"
                                                      Style="{StaticResource ModernPasswordBox}"
-                                                     Margin="0,0,0,12"/>
+                                                     Margin="0,0,0,4"
+                                                     PasswordChanged="TxtMotDePasse_PasswordChanged"/>
+                                        <TextBlock x:Name="TxtMotDePasseAide"
+                                                   Text="Minimum 10 caractères, avec au moins une lettre et un chiffre."
+                                                   FontSize="11"
+                                                   TextWrapping="Wrap"
+                                                   Foreground="#64748B"
+                                                   Margin="2,0,0,12"/>
 
                                         <TextBlock Text="Role *"
                                                    Style="{StaticResource FieldLabel}"/>

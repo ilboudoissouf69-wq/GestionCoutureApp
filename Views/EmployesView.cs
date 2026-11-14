@@ -261,6 +261,30 @@ namespace GestionCoutureApp.Views
             }
         }
 
+        private void TxtMotDePasse_PasswordChanged(object sender, RoutedEventArgs e)
+        {
+            string motDePasse = TxtMotDePasse.Password;
+            if (string.IsNullOrEmpty(motDePasse))
+            {
+                TxtMotDePasseAide.Text =
+                    $"Minimum {AuthService.LongueurMinimaleMotDePasse} caractères, avec au moins une lettre et un chiffre.";
+                TxtMotDePasseAide.Foreground = System.Windows.Media.Brushes.Gray;
+                return;
+            }
+
+            string? erreur = AuthService.ObtenirErreurForceMotDePasse(motDePasse);
+            if (erreur == null)
+            {
+                TxtMotDePasseAide.Text = "Mot de passe conforme aux exigences.";
+                TxtMotDePasseAide.Foreground = System.Windows.Media.Brushes.SeaGreen;
+            }
+            else
+            {
+                TxtMotDePasseAide.Text = erreur;
+                TxtMotDePasseAide.Foreground = System.Windows.Media.Brushes.Firebrick;
+            }
+        }
+
         // ------------------------------------------------------------------
         // Modifier un employé
         // ------------------------------------------------------------------
