@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using GestionCoutureApp.Data;
 using GestionCoutureApp.Models;
 using GestionCoutureApp.Services;
@@ -21,6 +22,7 @@ namespace GestionCoutureApp.Views
         private readonly IReceiptService       _receiptService;
         private readonly IAuditService         _auditService;
         private readonly Employe               _utilisateur;
+        private readonly DispatcherTimer        _timerRecherche = new() { Interval = TimeSpan.FromMilliseconds(300) };
 
         // ── Données ───────────────────────────────────────────────────────
         private List<Commande> _commandes    = new();
@@ -61,12 +63,19 @@ namespace GestionCoutureApp.Views
             _utilisateur = auth.UtilisateurConnecte
                 ?? throw new InvalidOperationException("Aucun utilisateur connecté.");
 
+            _timerRecherche.Tick += (_, _) =>
+            {
+                _timerRecherche.Stop();
+                if (_initialise) AppliquerFiltre();
+            };
+
             // Perf-fix : plus de chargement de toutes les commandes dans le constructeur.
             // Les commandes éligibles sont chargées à la demande quand la modale s'ouvre.
             _commandes = new List<Commande>();
 
             ChargerRetours();
             _initialise = true;
+            ChargerPerformanceQualite();
         }
 
         // ═════════════════════════════════════════════════════════════════
@@ -74,7 +83,7 @@ namespace GestionCoutureApp.Views
         // ═════════════════════════════════════════════════════════════════
         private void ChargerRetours() => _ = ChargerRetoursAsync();
 
-        private async Task ChargerRetoursAsync()
+        private async Task ChargerRetoursAsync(bool actualiserBadges = true)
         {
             if (!_initialise && TxtRecherche == null) return;
             using var t = GestionCoutureApp.Helpers.PerfLogger.Start("RetoursView.ChargerRetoursAsync");
@@ -92,6 +101,13 @@ namespace GestionCoutureApp.Views
                 _tousLesRetours = result.Items;
                 _total          = result.TotalCount;
 
+                var groupesImpressionVus = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var retour in _tousLesRetours)
+                {
+                    retour.EstDoublonGroupeSurPage = !string.IsNullOrWhiteSpace(retour.IdGroupeRetour)
+                        && !groupesImpressionVus.Add(retour.IdGroupeRetour);
+                }
+
                 GridRetours.ItemsSource = null;
                 GridRetours.ItemsSource = _tousLesRetours;
 
@@ -107,7 +123,7 @@ namespace GestionCoutureApp.Views
                 if (BtnRetourPageSuiv != null) BtnRetourPageSuiv.IsEnabled = end < _total;
 
                 MettreAJourEtatVide(_tousLesRetours.Count);
-                MettreAJourBadges();
+                if (actualiserBadges) MettreAJourBadges();
             }
             catch (Exception ex)
             {
@@ -115,7 +131,6 @@ namespace GestionCoutureApp.Views
                 _tousLesRetours = new();
                 System.Diagnostics.Debug.WriteLine("RetoursView chargement: " + ex.Message);
             }
-            ChargerPerformanceQualite();
         }
 
         private void AppliquerFiltre() { _page = 1; _ = ChargerRetoursAsync(); }
@@ -170,10 +185,10 @@ namespace GestionCoutureApp.Views
 
         // ── Pagination ────────────────────────────────────────────────────
         private async void BtnRetourPagePrec_Click(object s, RoutedEventArgs e)
-        { if (_page > 1) { _page--; await ChargerRetoursAsync(); } }
+        { if (_page > 1) { _page--; await ChargerRetoursAsync(actualiserBadges: false); } }
 
         private async void BtnRetourPageSuiv_Click(object s, RoutedEventArgs e)
-        { _page++; await ChargerRetoursAsync(); }
+        { _page++; await ChargerRetoursAsync(actualiserBadges: false); }
 
         // ── Filtres ───────────────────────────────────────────────────────
         private async void BtnFiltreAujourdhui_Click(object s, RoutedEventArgs e)
@@ -214,7 +229,11 @@ namespace GestionCoutureApp.Views
         }
 
         private void TxtRecherche_TextChanged(object s, TextChangedEventArgs e)
-        { if (_initialise) AppliquerFiltre(); }
+        {
+            if (!_initialise) return;
+            _timerRecherche.Stop();
+            _timerRecherche.Start();
+        }
 
         private void CmbFiltreStatut_SelectionChanged(object s, SelectionChangedEventArgs e)
         { if (_initialise) AppliquerFiltre(); }
@@ -478,11 +497,11 @@ namespace GestionCoutureApp.Views
             if (s is not Button btn || btn.DataContext is not Retour retour) return;
 
             // Recharger avec toutes les navigations nécessaires
-            var complet = _retourService.ObtenirParId(retour.IdRetour);
-            if (complet == null) { MessageBox.Show("Retour introuvable."); return; }
+            var groupe = _retourService.ObtenirGroupeParId(retour.IdRetour);
+            if (groupe.Count == 0) { MessageBox.Show("Retour introuvable."); return; }
 
             var fenetre = new FenetreRecuRetour(
-                complet, _retourService, _receiptService,
+                groupe, _retourService, _receiptService,
                 _utilisateur.IdEmploye,
                 _utilisateur.Prenom + " " + _utilisateur.Nom,
                 _utilisateur.Role)
@@ -496,6 +515,7 @@ namespace GestionCoutureApp.Views
         private async void BtnWhatsAppRetour_Click(object s, RoutedEventArgs e)
         {
             if (s is not Button btn || btn.DataContext is not Retour retour) return;
+            if (!retour.EstTermine || retour.EstAnnule) return;
 
             string tel = retour.Commande?.Client?.Telephone ?? "";
             if (string.IsNullOrWhiteSpace(tel))
@@ -508,7 +528,7 @@ namespace GestionCoutureApp.Views
             {
                 string nomClient = retour.Commande?.Client != null
                     ? retour.Commande.Client.Prenom + " " + retour.Commande.Client.Nom : "";
-                string typeVet   = retour.PieceCommande?.TypeVetement ?? "";
+                string typeVet   = retour.LibellePieceAffiche;
                 string nomAtelier = (await _receiptService.GetReceiptInfoAsync())?.NomAtelier ?? "l'atelier";
 
                 string rdv = retour.DateRdvReprise.HasValue
@@ -518,8 +538,8 @@ namespace GestionCoutureApp.Views
 
                 string message =
                     $"Bonjour {nomClient} 👋\n" +
-                    $"Votre {typeVet} a été repris avec succès.\n" +
-                    $"Numéro de retour : *{retour.NumeroRetour}*\n" +
+                    $"Votre {typeVet} est prêt après reprise.\n" +
+                    $"Numéro du dossier retour : *{retour.NumeroGroupeRetour ?? retour.NumeroRetour}*\n" +
                     $"Vous pouvez venir le récupérer : *{rdv}*\n" +
                     $"Merci de votre confiance — {nomAtelier} ✂️";
 
@@ -548,6 +568,7 @@ namespace GestionCoutureApp.Views
                     .AsNoTracking()
                     .Include(c => c.Client)
                     .Include(c => c.Pieces).ThenInclude(p => p.Couturier)
+                    .Include(c => c.Pieces).ThenInclude(p => p.MaterielSupplements)
                     .Where(c => !c.EstSupprimee
                              && c.Pieces.Any(p => p.Statut == "Livree" || p.Statut == "Terminee"))
                     .OrderByDescending(c => c.DateDebut)
@@ -564,6 +585,11 @@ namespace GestionCoutureApp.Views
                 MessageBox.Show("Aucune commande avec pièce livrée disponible.",
                     "Information", MessageBoxButton.OK, MessageBoxImage.Information); return;
             }
+
+            using var ctxCouturiers = factory.CreateDbContext();
+            var employesCouturiers = ctxCouturiers.Employes.AsNoTracking()
+                .Where(e => e.Statut == "Actif" && (e.Role == "Couturier" || e.Role == "Boss"))
+                .OrderBy(e => e.Prenom).ThenBy(e => e.Nom).ToList();
 
             // ── Couleurs charte Ambre & Ardoise ───────────────────────────
             var slateDark  = new SolidColorBrush(Color.FromRgb(0x0F, 0x17, 0x2A));
@@ -660,7 +686,7 @@ namespace GestionCoutureApp.Views
             // ══════════════════════════════════════════════════════════════
             // SECTION 1 — PIÈCE
             // ══════════════════════════════════════════════════════════════
-            AjouterSectionTitre(root, "1.  Pièce concernée");
+            AjouterSectionTitre(root, "1.  Commande et pièces concernées");
 
             AjouterLabel(root, "Client *");
             var cmbCommande = new ComboBox { Height = 32, FontSize = 12, Margin = new Thickness(0, 0, 0, 8), IsEnabled = !modeEdition };
@@ -668,10 +694,31 @@ namespace GestionCoutureApp.Views
             cmbCommande.DisplayMemberPath = "DisplayText"; cmbCommande.SelectedValuePath = "IdCommande";
             root.Children.Add(cmbCommande);
 
+            var panelCartesPieces = new StackPanel { Margin = new Thickness(0, 2, 0, 8) };
+            var saisiesPieces = new List<(PieceCommande Piece, TextBox Libelle, TextBox Motif, ComboBox CouturierReprise, TextBox CheminPhotoDefaut)>();
+            if (!modeEdition)
+            {
+                panelCartesPieces.Children.Add(new TextBlock
+                {
+                    Text = "Les pièces livrées sont affichées automatiquement. Utilisez la croix pour retirer celles qui ne sont pas à retoucher.",
+                    FontSize = 10, Foreground = slateMuted, TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 8)
+                });
+            }
+            root.Children.Add(panelCartesPieces);
+
             AjouterLabel(root, "Pièce concernée *");
             var cmbPiece = new ComboBox { Height = 32, FontSize = 12, Margin = new Thickness(0, 0, 0, 8), IsEnabled = !modeEdition };
             cmbPiece.DisplayMemberPath = "DisplayText"; cmbPiece.SelectedValuePath = "IdPieceCommande";
             root.Children.Add(cmbPiece);
+
+            AjouterLabel(root, "Libellé sur le retour");
+            var txtLibellePiece = new TextBox
+            {
+                Height = 32, FontSize = 12, Margin = new Thickness(0, 0, 0, 8),
+                Text = retourExistant?.LibellePieceAffiche ?? string.Empty
+            };
+            root.Children.Add(txtLibellePiece);
 
             AjouterLabel(root, "Couturier initial (responsable)");
             var txtCouturierInitial = new TextBox
@@ -733,6 +780,16 @@ namespace GestionCoutureApp.Views
             panneauMesures.Child = spMesures;
             root.Children.Add(panneauMesures);
 
+            if (!modeEdition)
+            {
+                cmbPiece.Visibility = Visibility.Collapsed;
+                txtLibellePiece.Visibility = Visibility.Collapsed;
+                txtCouturierInitial.Visibility = Visibility.Collapsed;
+                txtMontantOrigine.Visibility = Visibility.Collapsed;
+                borderPhotoPiece.Visibility = Visibility.Collapsed;
+                panneauMesures.Visibility = Visibility.Collapsed;
+            }
+
             // Dictionnaire des TextBox de mesures (NomMesure → TextBox) pour lecture/écriture
             var txtsMesures = new Dictionary<string, TextBox>(StringComparer.OrdinalIgnoreCase);
             int? idClientCourant = null;
@@ -764,6 +821,309 @@ namespace GestionCoutureApp.Views
                     p.IdPieceCommande,
                     DisplayText = $"{p.TypeVetement}  —  {p.Couturier?.Prenom} {p.Couturier?.Nom}  ({p.MontantCouture:N0} FCFA)  [{p.StatutAffiche}]"
                 }).ToList();
+            }
+
+            void ChargerCartesPieces()
+            {
+                panelCartesPieces.Children.Clear();
+                saisiesPieces.Clear();
+                if (modeEdition || cmbCommande.SelectedValue == null) return;
+
+                int idCmd = (int)cmbCommande.SelectedValue;
+                var cmd = commandesEligibles.FirstOrDefault(c => c.IdCommande == idCmd);
+                var pieces = cmd?.Pieces
+                    .Where(p => p.Statut == "Livree" || p.Statut == "Terminee")
+                    .OrderBy(p => p.IdPieceCommande)
+                    .ToList() ?? new List<PieceCommande>();
+
+                if (pieces.Count == 0)
+                {
+                    panelCartesPieces.Children.Add(new TextBlock
+                    {
+                        Text = "Cette commande n'a aucune pièce livrée pouvant faire l'objet d'un retour.",
+                        FontSize = 11, Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap
+                    });
+                    return;
+                }
+
+                var mesuresParType = new Dictionary<string, List<MesureClient>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var piece in pieces)
+                {
+                    var carte = new StackPanel { Margin = new Thickness(10, 8, 10, 8) };
+                    var enteteCarte = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+                    enteteCarte.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    enteteCarte.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var libellePiece = new TextBox
+                    {
+                        FontSize = 12,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = slateDark,
+                        Text = piece.TypeVetement,
+                        ToolTip = "Libellé du vêtement sur le ticket de retour"
+                    };
+                    Grid.SetColumn(libellePiece, 0);
+                    var btnRetirerCarte = new Button
+                    {
+                        Content = "×", Width = 28, Height = 28, FontSize = 18,
+                        FontWeight = FontWeights.Bold, Foreground = Brushes.White,
+                        Background = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26)),
+                        BorderThickness = new Thickness(0), Cursor = Cursors.Hand,
+                        ToolTip = "Retirer cette pièce du retour"
+                    };
+                    Grid.SetColumn(btnRetirerCarte, 1);
+                    enteteCarte.Children.Add(libellePiece);
+                    enteteCarte.Children.Add(btnRetirerCarte);
+                    carte.Children.Add(enteteCarte);
+
+                    string nomCouturier = piece.Couturier == null
+                        ? "Non assigné"
+                        : $"{piece.Couturier.Prenom} {piece.Couturier.Nom}";
+                    carte.Children.Add(new TextBlock
+                    {
+                        Text = $"Couturier initial : {nomCouturier}   ·   Couture : {piece.MontantCouture:N0} FCFA   ·   {piece.StatutAffiche}",
+                        FontSize = 10, Foreground = slateMuted, TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 0, 0, 4)
+                    });
+
+                    if (!string.IsNullOrWhiteSpace(piece.DescriptionPrecision))
+                    {
+                        carte.Children.Add(new TextBlock
+                        {
+                            Text = "Description : " + piece.DescriptionPrecision,
+                            FontSize = 10, Foreground = slateBody, TextWrapping = TextWrapping.Wrap,
+                            Margin = new Thickness(0, 0, 0, 4)
+                        });
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(piece.CheminPhoto) && System.IO.File.Exists(piece.CheminPhoto))
+                    {
+                        try
+                        {
+                            var imagePiece = new BitmapImage();
+                            imagePiece.BeginInit();
+                            imagePiece.UriSource = new Uri(piece.CheminPhoto, UriKind.Absolute);
+                            imagePiece.CacheOption = BitmapCacheOption.OnLoad;
+                            imagePiece.DecodePixelWidth = 180;
+                            imagePiece.EndInit();
+                            imagePiece.Freeze();
+                            carte.Children.Add(new Image
+                            {
+                                Source = imagePiece, Width = 90, Height = 60, Stretch = Stretch.Uniform,
+                                HorizontalAlignment = HorizontalAlignment.Left,
+                                Margin = new Thickness(0, 2, 0, 6)
+                            });
+                        }
+                        catch { /* une photo manquante ne doit pas bloquer le signalement */ }
+                    }
+
+                    var materiels = piece.MaterielSupplements ?? new List<MaterielSupplement>();
+                    if (materiels.Count > 0)
+                    {
+                        carte.Children.Add(new TextBlock
+                        {
+                            Text = "Matériels : " + string.Join(", ", materiels.Select(m =>
+                                $"{m.Designation} × {m.Quantite} ({m.Montant:N0} FCFA)")),
+                            FontSize = 10, Foreground = slateBody, TextWrapping = TextWrapping.Wrap,
+                            Margin = new Thickness(0, 0, 0, 4)
+                        });
+                    }
+
+                    if (cmd != null)
+                    {
+                        if (!mesuresParType.TryGetValue(piece.TypeVetement, out var mesures))
+                        {
+                            mesures = _mesureService.ObtenirMesuresPourType(cmd.IdClient, piece.TypeVetement);
+                            mesuresParType[piece.TypeVetement] = mesures;
+                        }
+
+                        if (mesures.Count > 0)
+                        {
+                            carte.Children.Add(new TextBlock
+                            {
+                                Text = "Mesures : " + string.Join("  ·  ", mesures.Select(m => $"{m.NomMesure} {m.Valeur}")),
+                                FontSize = 9, Foreground = slateMuted, TextWrapping = TextWrapping.Wrap,
+                                Margin = new Thickness(0, 0, 0, 6)
+                            });
+                        }
+                    }
+
+                    var lblMotifPiece = new TextBlock
+                    {
+                        Text = "Défaut constaté sur cette pièce *",
+                        FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = slateDark,
+                        Margin = new Thickness(0, 4, 0, 3)
+                    };
+                    var motifPiece = new TextBox
+                    {
+                        Height = 46, FontSize = 11, TextWrapping = TextWrapping.Wrap,
+                        AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                        Padding = new Thickness(7, 5, 7, 5),
+                        Text = modeEdition && retourExistant?.IdPieceCommande == piece.IdPieceCommande
+                            ? retourExistant.DescriptionProbleme : string.Empty
+                    };
+                    carte.Children.Add(lblMotifPiece);
+                    carte.Children.Add(motifPiece);
+
+                    carte.Children.Add(new TextBlock
+                    {
+                        Text = "Photo du défaut pour cette pièce (facultative)",
+                        FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = slateDark,
+                        Margin = new Thickness(0, 7, 0, 3)
+                    });
+                    var cheminPhotoCarte = new TextBox { Visibility = Visibility.Collapsed };
+                    var apercuPhotoCarte = new Image
+                    {
+                        Width = 118, Height = 76, Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        Visibility = Visibility.Collapsed,
+                        Margin = new Thickness(0, 0, 0, 5)
+                    };
+                    var nomPhotoCarte = new TextBlock
+                    {
+                        Text = "Aucune photo de défaut sélectionnée",
+                        FontSize = 9, FontStyle = FontStyles.Italic,
+                        Foreground = slateMuted, VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 6, 0)
+                    };
+                    var boutonsPhotoCarte = new StackPanel { Orientation = Orientation.Horizontal };
+                    var btnWebcamCarte = CréerBouton("📷 Photo", "#D97706", 28);
+                    var btnImporterCarte = CréerBouton("📁 Importer", "#6B7280", 28);
+                    var btnEffacerPhotoCarte = CréerBouton("✕ Effacer", "#9CA3AF", 28);
+
+                    void DefinirPhotoCarte(string chemin)
+                    {
+                        cheminPhotoCarte.Text = chemin;
+                        nomPhotoCarte.Text = System.IO.Path.GetFileName(chemin);
+                        nomPhotoCarte.Foreground = new SolidColorBrush(Color.FromRgb(0x05, 0x96, 0x69));
+                        try
+                        {
+                            var image = new BitmapImage();
+                            image.BeginInit();
+                            image.UriSource = new Uri(chemin, UriKind.Absolute);
+                            image.CacheOption = BitmapCacheOption.OnLoad;
+                            image.DecodePixelWidth = 240;
+                            image.EndInit();
+                            image.Freeze();
+                            apercuPhotoCarte.Source = image;
+                            apercuPhotoCarte.Visibility = Visibility.Visible;
+                        }
+                        catch
+                        {
+                            apercuPhotoCarte.Source = null;
+                            apercuPhotoCarte.Visibility = Visibility.Collapsed;
+                        }
+                    }
+
+                    btnWebcamCarte.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            var webcam = new WebcamCaptureWindow { Owner = fenetre };
+                            if (webcam.ShowDialog() == true && !string.IsNullOrWhiteSpace(webcam.CapturedFilePath))
+                                DefinirPhotoCarte(webcam.CapturedFilePath);
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show("Erreur webcam : " + ex.Message,
+                                "Photo du défaut", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                    };
+
+                    btnImporterCarte.Click += (_, _) =>
+                    {
+                        var dialogue = new Microsoft.Win32.OpenFileDialog
+                        {
+                            Title = $"Photo du défaut — {piece.TypeVetement}",
+                            Filter = "Images|*.jpg;*.jpeg;*.png;*.bmp"
+                        };
+                        if (dialogue.ShowDialog(fenetre) != true) return;
+
+                        try
+                        {
+                            var fichier = new System.IO.FileInfo(dialogue.FileName);
+                            if (fichier.Length > 5 * 1024 * 1024)
+                            {
+                                MessageBox.Show("Image trop volumineuse (5 Mo maximum).",
+                                    "Fichier trop grand", MessageBoxButton.OK, MessageBoxImage.Warning);
+                                return;
+                            }
+
+                            string dossier = Helpers.AppPaths.DossierPhotos;
+                            string extension = fichier.Extension.ToLowerInvariant();
+                            string destination = System.IO.Path.Combine(dossier,
+                                $"retour_piece_{piece.IdPieceCommande}_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}{extension}");
+                            System.IO.File.Copy(dialogue.FileName, destination, true);
+                            try { Helpers.PhotoCompressor.Compresser(destination, destination); }
+                            catch { /* la compression reste facultative */ }
+                            DefinirPhotoCarte(destination);
+                        }
+                        catch (Exception ex)
+                        {
+                            MessageBox.Show("Erreur import : " + ex.Message,
+                                "Photo du défaut", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        }
+                    };
+
+                    btnEffacerPhotoCarte.Click += (_, _) =>
+                    {
+                        cheminPhotoCarte.Clear();
+                        apercuPhotoCarte.Source = null;
+                        apercuPhotoCarte.Visibility = Visibility.Collapsed;
+                        nomPhotoCarte.Text = "Aucune photo de défaut sélectionnée";
+                        nomPhotoCarte.Foreground = slateMuted;
+                    };
+
+                    boutonsPhotoCarte.Children.Add(btnWebcamCarte);
+                    boutonsPhotoCarte.Children.Add(btnImporterCarte);
+                    boutonsPhotoCarte.Children.Add(btnEffacerPhotoCarte);
+                    carte.Children.Add(apercuPhotoCarte);
+                    carte.Children.Add(boutonsPhotoCarte);
+                    carte.Children.Add(nomPhotoCarte);
+
+                    carte.Children.Add(new TextBlock
+                    {
+                        Text = "Couturier chargé de la reprise",
+                        FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = slateDark,
+                        Margin = new Thickness(0, 7, 0, 3)
+                    });
+                    var cmbCouturierCarte = new ComboBox
+                    {
+                        Height = 30, FontSize = 11,
+                        Margin = new Thickness(0, 0, 0, 2)
+                    };
+                    cmbCouturierCarte.Items.Add(new ComboBoxItem
+                    {
+                        Content = "Même couturier que celui d'origine",
+                        Tag = -1
+                    });
+                    foreach (var employe in employesCouturiers)
+                    {
+                        cmbCouturierCarte.Items.Add(new ComboBoxItem
+                        {
+                            Content = $"{employe.Prenom} {employe.Nom}  [{employe.Role}]",
+                            Tag = employe.IdEmploye
+                        });
+                    }
+                    cmbCouturierCarte.SelectedIndex = 0;
+                    carte.Children.Add(cmbCouturierCarte);
+
+                    var contenu = new StackPanel();
+                    contenu.Children.Add(carte);
+                    var bordureCarte = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC)),
+                        BorderBrush = borderClr, BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 8),
+                        Child = contenu
+                    };
+                    btnRetirerCarte.Click += (_, _) =>
+                    {
+                        saisiesPieces.RemoveAll(x => x.Piece.IdPieceCommande == piece.IdPieceCommande);
+                        panelCartesPieces.Children.Remove(bordureCarte);
+                    };
+                    panelCartesPieces.Children.Add(bordureCarte);
+                    saisiesPieces.Add((piece, libellePiece, motifPiece, cmbCouturierCarte, cheminPhotoCarte));
+                }
             }
 
             void AfficherMesuresClient(int idClient, string typeVetement)
@@ -833,7 +1193,11 @@ namespace GestionCoutureApp.Views
                 });
             }
 
-            cmbCommande.SelectionChanged += (_, _) => ChargerPieces();
+            cmbCommande.SelectionChanged += (_, _) =>
+            {
+                ChargerPieces();
+                ChargerCartesPieces();
+            };
 
             cmbPiece.SelectionChanged += (_, ev) =>
             {
@@ -904,9 +1268,11 @@ namespace GestionCoutureApp.Views
             // ══════════════════════════════════════════════════════════════
             // SECTION 2 — MOTIF + PHOTO DU DÉFAUT
             // ══════════════════════════════════════════════════════════════
-            AjouterSectionTitre(root, "2.  Motif du retour");
+            if (modeEdition)
+                AjouterSectionTitre(root, "2.  Motif du retour");
 
-            AjouterLabel(root, "Description du problème *");
+            if (modeEdition)
+                AjouterLabel(root, "Description du problème *");
             var txtDescription = new TextBox
             {
                 Height = 60, FontSize = 12, TextWrapping = TextWrapping.Wrap,
@@ -915,6 +1281,8 @@ namespace GestionCoutureApp.Views
                 Text = modeEdition ? retourExistant!.DescriptionProbleme : ""
             };
             root.Children.Add(txtDescription);
+            if (!modeEdition)
+                txtDescription.Visibility = Visibility.Collapsed;
 
             // Photo défaut
             string cheminPhotoDefaut = modeEdition ? retourExistant!.CheminPhotoDefaut ?? "" : "";
@@ -1021,21 +1389,23 @@ namespace GestionCoutureApp.Views
             panelBtnsPhoto.Children.Add(btnWebcam); panelBtnsPhoto.Children.Add(btnImporter);
             panelBtnsPhoto.Children.Add(lblFoto);
             root.Children.Add(panelBtnsPhoto);
+            if (!modeEdition)
+            {
+                borderPhotoDefaut.Visibility = Visibility.Collapsed;
+                panelBtnsPhoto.Visibility = Visibility.Collapsed;
+            }
 
             // ══════════════════════════════════════════════════════════════
             // SECTION 3 — ATTRIBUTION & RDV
             // ══════════════════════════════════════════════════════════════
             AjouterSectionTitre(root, "3.  Attribution & Rendez-vous");
 
-            AjouterLabel(root, "Couturier pour la reprise");
-            var factory2 = App.Services.GetRequiredService<IDbContextFactory<ApplicationDbContext>>();
-            using var ctx2 = factory2.CreateDbContext();
-            var employes = ctx2.Employes.AsNoTracking()
-                .Where(e => e.Statut == "Actif" && (e.Role == "Couturier" || e.Role == "Boss"))
-                .OrderBy(e => e.Prenom).ThenBy(e => e.Nom).ToList();
+            AjouterLabel(root, modeEdition
+                ? "Couturier pour la reprise"
+                : "Couturier de reprise : choix individuel sur chaque carte");
             var cmbCouturierReprise = new ComboBox { Height = 32, FontSize = 12, Margin = new Thickness(0, 0, 0, 8) };
             cmbCouturierReprise.Items.Add(new ComboBoxItem { Content = "— Même couturier que l'initial —", Tag = -1 });
-            foreach (var emp in employes)
+            foreach (var emp in employesCouturiers)
                 cmbCouturierReprise.Items.Add(new ComboBoxItem { Content = $"{emp.Prenom} {emp.Nom}  [{emp.Role}]", Tag = emp.IdEmploye });
             cmbCouturierReprise.SelectedIndex = 0;
 
@@ -1046,6 +1416,8 @@ namespace GestionCoutureApp.Views
                     { cmbCouturierReprise.SelectedIndex = i; break; }
             }
             root.Children.Add(cmbCouturierReprise);
+            if (!modeEdition)
+                cmbCouturierReprise.Visibility = Visibility.Collapsed;
 
             // RDV
             DateTime dateRdvDef; TimeSpan heureRdvDef;
@@ -1129,7 +1501,7 @@ namespace GestionCoutureApp.Views
 
             var btnEnregistrer = new Button
             {
-                Content = modeEdition ? "💾  Enregistrer les modifications" : "💾  Enregistrer la Reprise",
+                Content = modeEdition ? "💾  Enregistrer les modifications" : "💾  Enregistrer les retours sélectionnés",
                 Height = 36, Padding = new Thickness(16, 0, 16, 0), FontSize = 12, FontWeight = FontWeights.Bold,
                 Foreground = Brushes.White, Background = amber, BorderThickness = new Thickness(0), Cursor = Cursors.Hand
             };
@@ -1139,9 +1511,44 @@ namespace GestionCoutureApp.Views
                 lblErreur.Text = "";
 
                 if (!modeEdition && cmbCommande.SelectedValue == null) { lblErreur.Text = "Sélectionnez une commande."; return; }
-                if (!modeEdition && cmbPiece.SelectedValue == null)    { lblErreur.Text = "Sélectionnez une pièce."; return; }
-                if (string.IsNullOrWhiteSpace(txtDescription.Text))    { lblErreur.Text = "Description obligatoire."; return; }
-                if (!modeEdition && idCouturierInitial == null)        { lblErreur.Text = "La pièce n'a pas de couturier assigné."; return; }
+                var piecesSelectionnees = saisiesPieces.ToList();
+                if (!modeEdition && piecesSelectionnees.Count == 0)
+                {
+                    lblErreur.Text = "Cochez au moins une pièce concernée par le retour.";
+                    return;
+                }
+                if (modeEdition && string.IsNullOrWhiteSpace(txtDescription.Text))
+                {
+                    lblErreur.Text = "Description obligatoire.";
+                    return;
+                }
+                if ((modeEdition && string.IsNullOrWhiteSpace(txtLibellePiece.Text)) ||
+                    (!modeEdition && piecesSelectionnees.Any(x => string.IsNullOrWhiteSpace(x.Libelle.Text))))
+                {
+                    lblErreur.Text = "Renseignez le libellé du vêtement sur le ticket.";
+                    return;
+                }
+                if ((modeEdition && txtLibellePiece.Text.Trim().Length > 150) ||
+                    (!modeEdition && piecesSelectionnees.Any(x => x.Libelle.Text.Trim().Length > 150)))
+                {
+                    lblErreur.Text = "Le libellé d'une pièce ne doit pas dépasser 150 caractères.";
+                    return;
+                }
+                if (!modeEdition && piecesSelectionnees.Any(x => string.IsNullOrWhiteSpace(x.Motif.Text)))
+                {
+                    lblErreur.Text = "Décrivez le défaut pour chaque pièce sélectionnée.";
+                    return;
+                }
+                if (!modeEdition && piecesSelectionnees.Any(x => x.Motif.Text.Trim().Length > 500))
+                {
+                    lblErreur.Text = "La description du défaut ne doit pas dépasser 500 caractères par pièce.";
+                    return;
+                }
+                if (!modeEdition && piecesSelectionnees.Any(x => !x.Piece.IdCouturier.HasValue))
+                {
+                    lblErreur.Text = "Chaque pièce sélectionnée doit avoir un couturier initial assigné.";
+                    return;
+                }
 
                 int? idCoutReprise = null;
                 if (cmbCouturierReprise.SelectedItem is ComboBoxItem ci && (int)ci.Tag != -1)
@@ -1166,6 +1573,7 @@ namespace GestionCoutureApp.Views
                     if (modeEdition)
                     {
                         retourExistant!.DescriptionProbleme = txtDescription.Text.Trim();
+                        retourExistant.LibellePieceRetour = txtLibellePiece.Text.Trim();
                         retourExistant.IdCouturierReprise   = idCoutReprise;
                         retourExistant.DateRdvReprise       = dpRdv.SelectedDate;
                         retourExistant.HeureDebutReprise    = hDeb;
@@ -1177,23 +1585,30 @@ namespace GestionCoutureApp.Views
                     }
                     else
                     {
-                        var retour = new Retour
+                        int idCommande = (int)cmbCommande.SelectedValue;
+                        var retours = piecesSelectionnees.Select(x => new Retour
                         {
-                            IdCommande              = (int)cmbCommande.SelectedValue,
-                            IdPieceCommande         = (int)cmbPiece.SelectedValue,
-                            IdCouturier             = idCouturierInitial!.Value,
-                            IdCouturierReprise      = idCoutReprise,
-                            DescriptionProbleme     = txtDescription.Text.Trim(),
-                            CheminPhotoDefaut       = string.IsNullOrEmpty(cheminPhotoDefaut) ? null : cheminPhotoDefaut,
-                            DateRdvReprise          = dpRdv.SelectedDate,
-                            HeureDebutReprise       = hDeb,
-                            HeureFinReprise         = hFin,
-                            Statut                  = "Signale",
-                            IdOperateurEnregistrement  = _utilisateur.IdEmploye,
+                            IdCommande = idCommande,
+                            IdPieceCommande = x.Piece.IdPieceCommande,
+                            IdCouturier = x.Piece.IdCouturier!.Value,
+                            IdCouturierReprise = x.CouturierReprise.SelectedItem is ComboBoxItem choix && (int)choix.Tag != -1
+                                ? (int)choix.Tag : null,
+                            LibellePieceRetour = x.Libelle.Text.Trim(),
+                            DescriptionProbleme = x.Motif.Text.Trim(),
+                            CheminPhotoDefaut = string.IsNullOrWhiteSpace(x.CheminPhotoDefaut.Text)
+                                ? null : x.CheminPhotoDefaut.Text,
+                            DateRdvReprise = dpRdv.SelectedDate,
+                            HeureDebutReprise = hDeb,
+                            HeureFinReprise = hFin,
+                            Statut = "Signale",
+                            IdOperateurEnregistrement = _utilisateur.IdEmploye,
                             NomOperateurEnregistrement = _utilisateur.Prenom + " " + _utilisateur.Nom
-                        };
-                        _retourService.Ajouter(retour);
-                        MessageBox.Show($"Retour {retour.NumeroRetour} enregistré.", "Succès", MessageBoxButton.OK, MessageBoxImage.Information);
+                        }).ToList();
+
+                        _retourService.AjouterPlusieurs(retours);
+                        MessageBox.Show(
+                            $"{retours.Count} pièce(s) enregistrée(s) sous le dossier {retours[0].NumeroGroupeRetour}. Un seul reçu peut être imprimé pour ce retour.",
+                            "Succès", MessageBoxButton.OK, MessageBoxImage.Information);
                     }
 
                     ChargerRetours();

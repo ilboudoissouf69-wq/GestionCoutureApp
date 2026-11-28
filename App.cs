@@ -239,6 +239,9 @@ namespace GestionCoutureApp
                     ("DateRdvReprise",     "TEXT"),
                     ("HeureDebutReprise",  "TEXT"),
                     ("HeureFinReprise",    "TEXT"),
+                    ("IdGroupeRetour",     "TEXT"),
+                    ("NumeroGroupeRetour", "TEXT"),
+                    ("LibellePieceRetour", "TEXT"),
                 };
 
                 foreach (var (col, def) in colonnesRetours)
@@ -1452,6 +1455,14 @@ namespace GestionCoutureApp
             {
                 CreerIndex(c, "CREATE INDEX IF NOT EXISTS IX_Clients_NomRecherche_NoCase ON Clients (NomRecherche COLLATE NOCASE);");
                 CreerIndex(c, "CREATE INDEX IF NOT EXISTS IX_Clients_PrenomNomRecherche_NoCase ON Clients (PrenomNomRecherche COLLATE NOCASE);");
+            });
+
+            AppliquerSi("20261127000100_RetoursGroupesPieces", c =>
+            {
+                AjouterCol(c, "Retours", "IdGroupeRetour", "TEXT NULL");
+                AjouterCol(c, "Retours", "NumeroGroupeRetour", "TEXT NULL");
+                AjouterCol(c, "Retours", "LibellePieceRetour", "TEXT NULL");
+                CreerIndex(c, "CREATE INDEX IF NOT EXISTS IX_Retours_IdGroupeRetour ON Retours (IdGroupeRetour);");
             });
 
 

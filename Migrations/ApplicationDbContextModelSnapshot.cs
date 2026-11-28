@@ -694,6 +694,10 @@ namespace GestionCoutureApp.Migrations
                     b.Property<int?>("IdCouturierReprise")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("IdGroupeRetour")
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("IdOperateurEnregistrement")
                         .HasColumnType("INTEGER");
 
@@ -706,6 +710,10 @@ namespace GestionCoutureApp.Migrations
                     b.Property<string>("MotifAnnulation")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("LibellePieceRetour")
+                        .HasMaxLength(150)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("NomAnnulateur")
                         .HasColumnType("TEXT");
 
@@ -714,6 +722,10 @@ namespace GestionCoutureApp.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("NomOperateurResolution")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NumeroGroupeRetour")
+                        .HasMaxLength(20)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Statut")
@@ -729,6 +741,9 @@ namespace GestionCoutureApp.Migrations
                     b.HasIndex("IdCouturierReprise");
 
                     b.HasIndex("IdPieceCommande");
+
+                    b.HasIndex("IdGroupeRetour")
+                        .HasDatabaseName("IX_Retours_IdGroupeRetour");
 
                     b.ToTable("Retours");
                 });

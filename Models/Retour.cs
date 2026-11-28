@@ -22,6 +22,17 @@ namespace GestionCoutureApp.Models
         [MaxLength(20)]
         public string NumeroRetour { get; set; } = string.Empty;
 
+        // Plusieurs lignes Retour peuvent partager le même dossier et le même reçu.
+        [MaxLength(32)]
+        public string? IdGroupeRetour { get; set; }
+
+        [MaxLength(20)]
+        public string? NumeroGroupeRetour { get; set; }
+
+        // Libellé propre au ticket de retour, sans modifier la commande d'origine.
+        [MaxLength(150)]
+        public string? LibellePieceRetour { get; set; }
+
         // ── Rattachement commande ──────────────────────────────────────────
         [Required]
         public int IdCommande { get; set; }
@@ -115,6 +126,19 @@ namespace GestionCoutureApp.Models
 
         [NotMapped]
         public string DateSignalementAffichee => DateSignalement.ToString("dd/MM/yyyy");
+
+        [NotMapped]
+        public string LibellePieceAffiche => !string.IsNullOrWhiteSpace(LibellePieceRetour)
+            ? LibellePieceRetour
+            : PieceCommande?.TypeVetement ?? "Pièce";
+
+        [NotMapped]
+        public string NumeroDossierAffiche => !string.IsNullOrWhiteSpace(NumeroGroupeRetour)
+            ? NumeroGroupeRetour
+            : NumeroRetour;
+
+        [NotMapped]
+        public bool EstDoublonGroupeSurPage { get; set; }
 
         [NotMapped]
         public string DateRdvAffichee =>

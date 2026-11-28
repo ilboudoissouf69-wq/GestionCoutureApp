@@ -1013,11 +1013,11 @@
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <StackPanel Margin="8,4" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding NumeroRetour}"
+                                        <TextBlock Text="{Binding NumeroDossierAffiche}"
                                                    FontSize="11" FontWeight="Bold"
                                                    Foreground="{StaticResource RetAmber}"
                                                    FontFamily="Consolas"
-                                                   ToolTip="{Binding NumeroRetour}"/>
+                                                   ToolTip="{Binding NumeroDossierAffiche}"/>
                                         <TextBlock Text="{Binding DateSignalementAffichee}"
                                                    FontSize="9"
                                                    Foreground="{StaticResource RetSlateMuted}"
@@ -1055,7 +1055,7 @@
                                                 </MultiBinding>
                                             </TextBlock.Text>
                                         </TextBlock>
-                                        <TextBlock Text="{Binding PieceCommande.TypeVetement}"
+                                        <TextBlock Text="{Binding LibellePieceAffiche}"
                                                    FontSize="11"
                                                    Foreground="{StaticResource RetSlateBody}"
                                                    TextTrimming="CharacterEllipsis"/>
@@ -1318,14 +1318,14 @@
                                             </Button.Style>
                                         </Button>
 
-                                        <!-- WhatsApp (actif uniquement si Prêt) -->
+                                        <!-- WhatsApp activé dès que la reprise est terminée -->
                                         <Button Width="26" Height="26"
                                                 FontSize="12" FontWeight="SemiBold"
                                                 Foreground="White"
                                                 Cursor="Hand"
                                                 Margin="1,0"
                                                 Padding="0"
-                                                ToolTip="Notifier le client via WhatsApp (disponible quand Prêt)"
+                                                ToolTip="Notifier le client via WhatsApp (disponible quand le retour est terminé)"
                                                 Click="BtnWhatsAppRetour_Click">
                                             <Button.Style>
                                                 <Style TargetType="Button">
@@ -1355,6 +1355,11 @@
                                                         </Setter.Value>
                                                     </Setter>
                                                     <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Statut}" Value="Termine">
+                                                            <Setter Property="Background" Value="#25D366"/>
+                                                            <Setter Property="IsEnabled"  Value="True"/>
+                                                            <Setter Property="ToolTip"    Value="Envoyer le message WhatsApp au client"/>
+                                                        </DataTrigger>
                                                         <DataTrigger Binding="{Binding Statut}" Value="Pret">
                                                             <Setter Property="Background" Value="#25D366"/>
                                                             <Setter Property="IsEnabled"  Value="True"/>
@@ -1380,6 +1385,9 @@
                                             <Button.Style>
                                                 <Style TargetType="Button">
                                                     <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding EstDoublonGroupeSurPage}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
                                                         <DataTrigger Binding="{Binding EstAnnule}" Value="True">
                                                             <Setter Property="IsEnabled" Value="False"/>
                                                             <Setter Property="Opacity"   Value="0.25"/>

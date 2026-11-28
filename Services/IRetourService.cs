@@ -7,10 +7,23 @@ namespace GestionCoutureApp.Services
         // ── Lecture ───────────────────────────────────────────────────────
         List<Retour> ObtenirTous();
         Retour? ObtenirParId(int id);
+        List<Retour> ObtenirGroupeParId(int idRetour);
 
         /// <summary>Page paginée avec filtres optionnels (motCle cherche aussi sur NumeroRetour et Telephone).</summary>
         Task<PagedResult<Retour>> ObtenirPageAsync(
             int page, int pageSize,
+            string? motCle = null,
+            string? statut = null,
+            DateTime? dateDebut = null,
+            DateTime? dateFin = null);
+        /// <summary>Charge rapidement une page et indique si une page suivante existe, sans attendre le total global.</summary>
+        Task<(List<Retour> Items, bool APageSuivante)> ObtenirPageRapideAsync(
+            int page, int pageSize,
+            string? motCle = null,
+            string? statut = null,
+            DateTime? dateDebut = null,
+            DateTime? dateFin = null);
+        Task<int> CompterAsync(
             string? motCle = null,
             string? statut = null,
             DateTime? dateDebut = null,
@@ -25,6 +38,8 @@ namespace GestionCoutureApp.Services
         // ── Écriture ──────────────────────────────────────────────────────
         /// <summary>Crée un retour et génère son NumeroRetour en transaction atomique.</summary>
         void Ajouter(Retour retour);
+        /// <summary>Crée plusieurs retours de pièces d'une commande dans une transaction unique.</summary>
+        void AjouterPlusieurs(IReadOnlyCollection<Retour> retours);
         void Modifier(Retour retour);
 
         // ── Transitions d'état ────────────────────────────────────────────

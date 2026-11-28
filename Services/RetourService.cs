@@ -30,7 +30,7 @@ namespace GestionCoutureApp.Services
         private static IQueryable<Retour> AvecIncludes(ApplicationDbContext ctx) =>
             ctx.Retours
                .Include(r => r.Commande).ThenInclude(c => c!.Client)
-               .Include(r => r.PieceCommande)
+               .Include(r => r.PieceCommande).ThenInclude(p => p!.MaterielSupplements)
                .Include(r => r.Couturier)
                .Include(r => r.CouturierReprise);
 
@@ -65,6 +65,19 @@ namespace GestionCoutureApp.Services
             return AvecIncludes(ctx).FirstOrDefault(r => r.IdRetour == id);
         }
 
+        public List<Retour> ObtenirGroupeParId(int idRetour)
+        {
+            using var ctx = _contextFactory.CreateDbContext();
+            var retour = AvecIncludes(ctx).FirstOrDefault(r => r.IdRetour == idRetour);
+            if (retour == null) return new List<Retour>();
+            if (string.IsNullOrWhiteSpace(retour.IdGroupeRetour)) return new List<Retour> { retour };
+
+            return AvecIncludes(ctx)
+                .Where(r => r.IdGroupeRetour == retour.IdGroupeRetour)
+                .OrderBy(r => r.IdRetour)
+                .ToList();
+        }
+
         public async Task<PagedResult<Retour>> ObtenirPageAsync(
             int page, int pageSize,
             string? motCle  = null,
@@ -95,6 +108,41 @@ namespace GestionCoutureApp.Services
             };
         }
 
+        public async Task<(List<Retour> Items, bool APageSuivante)> ObtenirPageRapideAsync(
+            int page, int pageSize,
+            string? motCle = null,
+            string? statut = null,
+            DateTime? dateDebut = null,
+            DateTime? dateFin = null)
+        {
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 100);
+            await using var ctx = await _contextFactory.CreateDbContextAsync();
+
+            var items = await ConstruireQueryRetours(ctx, motCle, statut, dateDebut, dateFin)
+                .Include(r => r.Commande).ThenInclude(c => c!.Client)
+                .Include(r => r.PieceCommande)
+                .Include(r => r.Couturier)
+                .OrderByDescending(r => r.DateSignalement)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize + 1)
+                .ToListAsync();
+
+            bool aPageSuivante = items.Count > pageSize;
+            if (aPageSuivante) items.RemoveAt(items.Count - 1);
+            return (items, aPageSuivante);
+        }
+
+        public async Task<int> CompterAsync(
+            string? motCle = null,
+            string? statut = null,
+            DateTime? dateDebut = null,
+            DateTime? dateFin = null)
+        {
+            await using var ctx = await _contextFactory.CreateDbContextAsync();
+            return await ConstruireQueryRetours(ctx, motCle, statut, dateDebut, dateFin).CountAsync();
+        }
+
         public async Task<Dictionary<string, int>> CompterParStatutAsync(
             string? motCle = null, string? statut = null,
             DateTime? dateDebut = null, DateTime? dateFin = null)
@@ -115,6 +163,7 @@ namespace GestionCoutureApp.Services
             {
                 string cle = GestionCoutureApp.Helpers.TexteHelper.NormaliserPourRecherche(motCle.Trim());
                 query = query.Where(r => r.NumeroRetour.Contains(motCle.Trim())
+                    || (r.NumeroGroupeRetour != null && r.NumeroGroupeRetour.Contains(motCle.Trim()))
                     || (r.Commande != null && r.Commande.Client != null
                         && (r.Commande.Client.NomRecherche.StartsWith(cle)
                             || r.Commande.Client.PrenomNomRecherche.StartsWith(cle)
@@ -180,37 +229,72 @@ namespace GestionCoutureApp.Services
 
         public void Ajouter(Retour retour)
         {
+            AjouterPlusieurs(new[] { retour });
+        }
+
+        public void AjouterPlusieurs(IReadOnlyCollection<Retour> retours)
+        {
+            if (retours == null || retours.Count == 0)
+                throw new InvalidOperationException("Sélectionnez au moins une pièce pour le retour.");
+
             using var ctx = _contextFactory.CreateDbContext();
+            var identifiantsPieces = retours.Select(r => r.IdPieceCommande).Distinct().ToList();
+            if (identifiantsPieces.Count != retours.Count)
+                throw new InvalidOperationException("Une pièce ne peut apparaître qu'une seule fois dans le même retour.");
+            int idCommandeGroupe = retours.First().IdCommande;
+            if (retours.Any(r => r.IdCommande != idCommandeGroupe))
+                throw new InvalidOperationException("Un même dossier de retour ne peut concerner qu'une seule commande.");
+            string idGroupeRetour = Guid.NewGuid().ToString("N");
+            DateTime dateSignalement = DateTime.Now;
+            var pieces = ctx.PiecesCommande
+                .Where(p => identifiantsPieces.Contains(p.IdPieceCommande))
+                .Select(p => new { p.IdPieceCommande, p.IdCommande, p.Statut })
+                .ToDictionary(p => p.IdPieceCommande);
 
-            var piece = ctx.PiecesCommande.Find(retour.IdPieceCommande)
-                ?? throw new InvalidOperationException("Pièce introuvable.");
+            if (pieces.Count != identifiantsPieces.Count)
+                throw new InvalidOperationException("Une des pièces sélectionnées est introuvable.");
 
-            if (piece.Statut != "Livree" && piece.Statut != "Terminee")
-                throw new InvalidOperationException(
-                    $"Impossible d'enregistrer un retour : la pièce n'est pas encore terminée (statut : {piece.StatutAffiche}).");
+            foreach (var retour in retours)
+            {
+                if (!pieces.TryGetValue(retour.IdPieceCommande, out var piece))
+                    throw new InvalidOperationException("Une des pièces sélectionnées est introuvable.");
+                if (piece.IdCommande != retour.IdCommande)
+                    throw new InvalidOperationException("Une pièce sélectionnée ne correspond pas à la commande choisie.");
+                if (piece.Statut != "Livree" && piece.Statut != "Terminee")
+                    throw new InvalidOperationException(
+                        $"Impossible d'enregistrer un retour : la pièce #{retour.IdPieceCommande} n'est pas terminée.");
+                if (string.IsNullOrWhiteSpace(retour.DescriptionProbleme))
+                    throw new InvalidOperationException("La description du problème est obligatoire pour chaque pièce.");
 
-            retour.DateSignalement = DateTime.Now;
-            retour.Statut          = "Signale";
-            retour.NumeroRetour    = string.Empty; // sera généré dans la transaction
+                retour.DateSignalement = dateSignalement;
+                retour.Statut = "Signale";
+                retour.NumeroRetour = string.Empty;
+                retour.IdGroupeRetour = idGroupeRetour;
+            }
 
-            // ── Transaction + génération du numéro ──────────────────────
             using var tx = ctx.Database.BeginTransaction();
             try
             {
-                // Verrou via SELECT → on met à jour le compteur dans la même transaction
-                int annee = retour.DateSignalement.Year;
-                var compteur = ctx.RetourCompteurs.Find(annee);
-                if (compteur == null)
+                foreach (var retour in retours)
                 {
-                    compteur = new RetourCompteur { Annee = annee, DernierNumero = 0 };
-                    ctx.RetourCompteurs.Add(compteur);
-                    ctx.SaveChanges(); // persiste pour pouvoir le modifier
+                    int annee = retour.DateSignalement.Year;
+                    var compteur = ctx.RetourCompteurs.Find(annee);
+                    if (compteur == null)
+                    {
+                        compteur = new RetourCompteur { Annee = annee, DernierNumero = 0 };
+                        ctx.RetourCompteurs.Add(compteur);
+                        ctx.SaveChanges();
+                    }
+
+                    compteur.DernierNumero++;
+                    retour.NumeroRetour = $"RET-{annee}-{compteur.DernierNumero:D5}";
+                    ctx.Retours.Add(retour);
                 }
 
-                compteur.DernierNumero++;
-                retour.NumeroRetour = $"RET-{annee}-{compteur.DernierNumero:D5}";
+                string numeroGroupeRetour = retours.First().NumeroRetour;
+                foreach (var retour in retours)
+                    retour.NumeroGroupeRetour = numeroGroupeRetour;
 
-                ctx.Retours.Add(retour);
                 ctx.SaveChanges();
                 tx.Commit();
             }
@@ -233,6 +317,7 @@ namespace GestionCoutureApp.Services
                 throw new InvalidOperationException("Un retour annulé ne peut pas être modifié.");
 
             existant.DescriptionProbleme = retour.DescriptionProbleme;
+            existant.LibellePieceRetour = retour.LibellePieceRetour;
             existant.IdCouturierReprise  = retour.IdCouturierReprise;
             existant.DateRdvReprise      = retour.DateRdvReprise;
             existant.HeureDebutReprise   = retour.HeureDebutReprise;

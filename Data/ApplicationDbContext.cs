@@ -317,6 +317,9 @@ namespace GestionCoutureApp.Data
                 .HasIndex(r => r.IdPieceCommande)
                 .HasDatabaseName("IX_Retours_IdPieceCommande");
             modelBuilder.Entity<Retour>()
+                .HasIndex(r => r.IdGroupeRetour)
+                .HasDatabaseName("IX_Retours_IdGroupeRetour");
+            modelBuilder.Entity<Retour>()
                 .HasIndex(r => new { r.EstAnnule, r.Statut, r.DateRdvReprise })
                 .HasDatabaseName("IX_Retours_EstAnnule_Statut_DateRdvReprise");
 

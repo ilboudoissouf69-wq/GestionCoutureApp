@@ -29,6 +29,7 @@ namespace GestionCoutureApp.Views
         private static readonly Brush Marque = Brushes.Black;   // → noir à l'impression
 
         // ── Données ───────────────────────────────────────────────────────
+        private readonly IReadOnlyList<Retour> _retours;
         private readonly Retour _retour;
         private readonly IRetourService _retourService;
         private readonly IReceiptService _receiptService;
@@ -46,14 +47,15 @@ namespace GestionCoutureApp.Views
         // CONSTRUCTEUR
         // ═════════════════════════════════════════════════════════════════
         public FenetreRecuRetour(
-            Retour retour,
+            IReadOnlyList<Retour> retours,
             IRetourService retourService,
             IReceiptService receiptService,
             int idOperateur,
             string nomOperateur,
             string roleOperateur)
         {
-            _retour          = retour;
+            _retours         = retours.OrderBy(r => r.IdRetour).ToList();
+            _retour          = _retours.First();
             _retourService   = retourService;
             _receiptService  = receiptService;
             _mesureClientService = App.Services.GetRequiredService<IMesureClientService>();
@@ -61,7 +63,7 @@ namespace GestionCoutureApp.Views
             _nomOperateur    = nomOperateur;
             _roleOperateur   = roleOperateur;
 
-            Title                       = $"Tickets Retour — {retour.NumeroRetour}";
+            Title                       = $"Ticket Retour — {_retour.NumeroGroupeRetour ?? _retour.NumeroRetour}";
             Width                       = 820;
             Height                      = 760;
             MinWidth                    = 720;
@@ -174,12 +176,6 @@ namespace GestionCoutureApp.Views
             string nomClient    = r.Commande?.Client != null
                 ? r.Commande.Client.Prenom + " " + r.Commande.Client.Nom : "—";
             string telephone    = r.Commande?.Client?.Telephone ?? "—";
-            string typeVetement = r.PieceCommande?.TypeVetement ?? "—";
-            string couturier    = r.CouturierReprise != null
-                ? r.CouturierReprise.Prenom + " " + r.CouturierReprise.Nom
-                : r.Couturier != null
-                    ? r.Couturier.Prenom + " " + r.Couturier.Nom
-                    : "—";
             string rdv = r.DateRdvReprise.HasValue
                 ? r.DateRdvReprise.Value.ToString("dd/MM/yyyy") +
                   (r.HeureDebutReprise.HasValue
@@ -194,7 +190,7 @@ namespace GestionCoutureApp.Views
             Espace(p, 8);
 
             // ── Numéro retour en TRÈS GRAND ───────────────────────────────
-            Ligne(p, r.NumeroRetour, 22, TextAlignment.Center, Rouge, FontWeights.Bold);
+            Ligne(p, r.NumeroGroupeRetour ?? r.NumeroRetour, 20, TextAlignment.Center, Rouge, FontWeights.Bold);
             Espace(p, 4);
             Ligne(p, SEP2, 8, TextAlignment.Center, Gris);
             Espace(p, 6);
@@ -205,38 +201,46 @@ namespace GestionCoutureApp.Views
             LignePad(p, "Tél",      telephone);
             Espace(p, 4);
 
-            // ── Pièce ─────────────────────────────────────────────────────
-            Ligne(p, "PIÈCE",       10, TextAlignment.Left, Noir, FontWeights.Bold);
-            LignePad(p, "Type",     typeVetement);
-            Espace(p, 4);
-
-            // Les mesures à jour sont réservées à l'étiquette interne du colis.
-            // Le reçu remis au client ne les affiche pas.
+            // Une seule étiquette atelier contient les détails de toutes les pièces.
             int? idClient = r.Commande?.IdClient;
-            var mesures = idClient.HasValue && !string.IsNullOrWhiteSpace(r.PieceCommande?.TypeVetement)
-                ? _mesureClientService.ObtenirMesuresPourType(idClient.Value, r.PieceCommande.TypeVetement)
-                : new List<MesureClient>();
-            Ligne(p, "MESURES CLIENT", 10, TextAlignment.Left, Noir, FontWeights.Bold);
-            if (mesures.Count == 0)
+            for (int i = 0; i < _retours.Count; i++)
             {
-                Ligne(p, "  Aucune mesure enregistrée", 9, TextAlignment.Left, Gris);
-            }
-            else
-            {
-                foreach (var mesure in mesures.OrderBy(m => m.NomMesure))
-                    LignePad(p, mesure.NomMesure, mesure.Valeur);
-            }
-            Espace(p, 4);
+                var item = _retours[i];
+                Ligne(p, SEP2, 8, TextAlignment.Center, Gris);
+                Espace(p, 4);
+                Ligne(p, $"PIÈCE {i + 1}/{_retours.Count} — {item.LibellePieceAffiche}",
+                    11, TextAlignment.Left, Noir, FontWeights.Bold);
+                LignePad(p, "Type", item.PieceCommande?.TypeVetement ?? item.LibellePieceAffiche);
+                string couturierInitial = item.Couturier != null
+                    ? item.Couturier.Prenom + " " + item.Couturier.Nom : "—";
+                LignePad(p, "Origine", couturierInitial);
+                string couturierReprise = item.CouturierReprise != null
+                    ? item.CouturierReprise.Prenom + " " + item.CouturierReprise.Nom
+                    : item.Couturier != null ? item.Couturier.Prenom + " " + item.Couturier.Nom : "—";
+                LignePad(p, "Reprise", couturierReprise);
 
-            // ── Problème ──────────────────────────────────────────────────
-            Ligne(p, "DÉFAUT SIGNALÉ", 10, TextAlignment.Left, Noir, FontWeights.Bold);
-            Ligne(p, "  " + r.DescriptionProbleme, 9, TextAlignment.Left, Noir);
-            Espace(p, 4);
+                var materiels = item.PieceCommande?.MaterielSupplements ?? new List<MaterielSupplement>();
+                if (materiels.Count > 0)
+                    Ligne(p, "Matériels : " + string.Join(", ", materiels.Select(m =>
+                        $"{m.Designation} × {m.Quantite}")), 8, TextAlignment.Left, Gris);
 
-            // ── Couturier responsable de la reprise ───────────────────────
-            Ligne(p, "COUTURIER REPRISE", 10, TextAlignment.Left, Noir, FontWeights.Bold);
-            LignePad(p, "Nom", couturier);
-            Espace(p, 4);
+                var mesures = idClient.HasValue && !string.IsNullOrWhiteSpace(item.PieceCommande?.TypeVetement)
+                    ? _mesureClientService.ObtenirMesuresPourType(idClient.Value, item.PieceCommande.TypeVetement)
+                    : new List<MesureClient>();
+                Ligne(p, "MESURES CLIENT", 9, TextAlignment.Left, Noir, FontWeights.Bold);
+                if (mesures.Count == 0)
+                    Ligne(p, "  Aucune mesure enregistrée", 8, TextAlignment.Left, Gris);
+                else
+                    foreach (var mesure in mesures.OrderBy(m => m.NomMesure))
+                        LignePad(p, mesure.NomMesure, mesure.Valeur);
+
+                if (!string.IsNullOrWhiteSpace(item.DescriptionProbleme))
+                {
+                    Ligne(p, "DÉFAUT SIGNALÉ", 9, TextAlignment.Left, Noir, FontWeights.Bold);
+                    Ligne(p, "  " + item.DescriptionProbleme, 8, TextAlignment.Left, Noir);
+                }
+                Espace(p, 5);
+            }
 
             // ── RDV ───────────────────────────────────────────────────────
             Ligne(p, "RDV REPRISE",  10, TextAlignment.Left, Noir, FontWeights.Bold);
@@ -264,7 +268,6 @@ namespace GestionCoutureApp.Views
 
             string nomClient    = r.Commande?.Client != null
                 ? r.Commande.Client.Prenom + " " + r.Commande.Client.Nom : "—";
-            string typeVetement = r.PieceCommande?.TypeVetement ?? "—";
             string rdv = r.DateRdvReprise.HasValue
                 ? r.DateRdvReprise.Value.ToString("dd/MM/yyyy") +
                   (r.HeureDebutReprise.HasValue
@@ -305,20 +308,24 @@ namespace GestionCoutureApp.Views
             // ── Numéro retour en GRAND ────────────────────────────────────
             Ligne(p, "REÇU DE RETOUR",   12, TextAlignment.Center, Noir, FontWeights.Bold);
             Espace(p, 4);
-            Ligne(p, r.NumeroRetour,     20, TextAlignment.Center, Rouge, FontWeights.Bold);
+            Ligne(p, r.NumeroGroupeRetour ?? r.NumeroRetour, 20, TextAlignment.Center, Rouge, FontWeights.Bold);
             Espace(p, 6);
             Ligne(p, SEP2, 8, TextAlignment.Center, Gris);
             Espace(p, 6);
 
             // ── Infos ─────────────────────────────────────────────────────
             LignePad(p, "Client",    nomClient);
-            LignePad(p, "Pièce",     typeVetement);
             Espace(p, 4);
 
-            // ── Problème ──────────────────────────────────────────────────
-            Ligne(p, "Défaut :",     10, TextAlignment.Left, Gris, FontWeights.Bold);
-            Ligne(p, "  " + r.DescriptionProbleme, 9, TextAlignment.Left, Noir);
-            Espace(p, 6);
+            for (int i = 0; i < _retours.Count; i++)
+            {
+                var item = _retours[i];
+                Ligne(p, $"PIÈCE {i + 1}/{_retours.Count} — {item.LibellePieceAffiche}",
+                    10, TextAlignment.Left, Noir, FontWeights.Bold);
+                LignePad(p, "Type", item.PieceCommande?.TypeVetement ?? item.LibellePieceAffiche);
+                Ligne(p, "Défaut : " + item.DescriptionProbleme, 8, TextAlignment.Left, Gris);
+                Espace(p, 4);
+            }
 
             // ── RDV de reprise ────────────────────────────────────────────
             LignePad(p, "RDV reprise", rdv, Orange);
@@ -332,7 +339,7 @@ namespace GestionCoutureApp.Views
                 "Présentez ce numéro pour",
                 10, TextAlignment.Center, Noir, FontWeights.Bold);
             Ligne(p,
-                "récupérer votre pièce.",
+                "récupérer vos pièces.",
                 10, TextAlignment.Center, Noir, FontWeights.Bold);
             Espace(p, 6);
 
@@ -354,7 +361,8 @@ namespace GestionCoutureApp.Views
         {
             bool estEtiquette = ReferenceEquals(_panelActif, _panelEtiquette);
             string typeTicket = estEtiquette ? "Étiquette colis" : "Reçu client";
-            string description = $"Retour {_retour.NumeroRetour} — {typeTicket}";
+            string numeroTicket = _retour.NumeroGroupeRetour ?? _retour.NumeroRetour;
+            string description = $"Retour {numeroTicket} — {typeTicket}";
 
             try
             {
@@ -377,7 +385,7 @@ namespace GestionCoutureApp.Views
 
                     // Audit réimpression
                     _ = _retourService.EnregistrerImpressionAsync(
-                        _retour.IdRetour, typeTicket,
+                        _retour.IdRetour, $"{typeTicket} groupé ({_retours.Count} pièce(s))",
                         _idOperateur, _nomOperateur, _roleOperateur);
 
                     MessageBox.Show(
